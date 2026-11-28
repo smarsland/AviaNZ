@@ -1,5 +1,7 @@
 import importlib.util
 import csv
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -170,6 +172,35 @@ class DomainSplitTests(unittest.TestCase):
             labels = json.loads((output / "avianz/labels.json").read_text())
             self.assertEqual([entry["source_file"] for entry in labels["files"]],
                              [str((avianz / "bird.wav").resolve())])
+
+    def test_raw_builder_warns_and_skips_invalid_annotation_formats(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            doc = root / "doc/train_audio/comcha"
+            avianz = root / "avianz"
+            doc.mkdir(parents=True)
+            avianz.mkdir()
+            audio = np.ones(64000, dtype=np.float32) * 0.1
+            sf.write(doc / "bird.wav", audio, 32000)
+            for name, annotation in (
+                ("empty", []),
+                ("object", {"metadata": "not a segment list"}),
+                ("valid", [{}, [0, 1, 0, 0, [{"species": "Chaffinch", "certainty": 100}]]]),
+            ):
+                sf.write(avianz / f"{name}.wav", audio, 32000)
+                (avianz / f"{name}.wav.data").write_text(json.dumps(annotation))
+            mapping = root / "mapping.csv"
+            mapping.write_text("CommonName,ExtraName,ListDOCBirds,eBird\nChaffinch,,,comcha\n")
+            output = root / "output"
+            warnings = io.StringIO()
+            with contextlib.redirect_stderr(warnings):
+                build_domain_sources(root / "doc", [avianz], mapping, output, 5, 0, [])
+            self.assertIn(str(avianz / "empty.wav.data"), warnings.getvalue())
+            self.assertIn(str(avianz / "object.wav.data"), warnings.getvalue())
+            self.assertIn("Skipped 2 AviaNZ files", warnings.getvalue())
+            labels = json.loads((output / "avianz/labels.json").read_text())
+            self.assertEqual([entry["source_file"] for entry in labels["files"]],
+                             [str((avianz / "valid.wav").resolve())])
 
     def test_raw_builder_remaps_and_merges_duplicate_segments(self):
         with tempfile.TemporaryDirectory() as tmp:

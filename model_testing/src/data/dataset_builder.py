@@ -1332,7 +1332,7 @@ def build_domain_sources(doc_raw, avianz_raw, mapping_file, output, maximum, see
     processor = AviaNZDataProcessor(name_mapping=names)
     scanned = {
         Path(path).resolve()
-        for source in avianz_raw for path in processor.find_wav_files(str(source), use_cache=False)
+        for source in avianz_raw for path in processor.find_wav_files(str(source))
     }
     wav_files = sorted(
         str(path) for path in scanned
@@ -1341,6 +1341,7 @@ def build_domain_sources(doc_raw, avianz_raw, mapping_file, output, maximum, see
     print(f"Excluded {len(scanned) - len(wav_files)} AviaNZ WAVs under DOC or excluded directories")
     segments = {}
     missing_annotations = 0
+    invalid_annotations = 0
     skipped = {'Empty Sample', 'Tree Weta', 'Spy Bird', "Don't Know", None, '',
                'Noise', 'Background Noise'}
     for wav_file in wav_files:
@@ -1351,7 +1352,11 @@ def build_domain_sources(doc_raw, avianz_raw, mapping_file, output, maximum, see
         with open(annotation, encoding='utf-8') as handle:
             annotation_data = json.load(handle)
         if not isinstance(annotation_data, list) or not annotation_data:
-            raise ValueError(f"Invalid annotation file: {annotation}")
+            print(f"Warning: skipping invalid annotation file: {annotation}", file=sys.stderr)
+            invalid_annotations += 1
+            continue
+        if len(annotation_data) == 1:
+            continue
         duration = sf.info(wav_file).duration
         for raw_segment in annotation_data[1:]:
             segment = Segment.from_list(raw_segment)
@@ -1373,6 +1378,9 @@ def build_domain_sources(doc_raw, avianz_raw, mapping_file, output, maximum, see
                 segments.setdefault(key, set()).update(labels)
     if missing_annotations:
         print(f"Skipped {missing_annotations} AviaNZ WAV files without annotations")
+    if invalid_annotations:
+        print(f"Skipped {invalid_annotations} AviaNZ files with invalid annotation format",
+              file=sys.stderr)
     avianz_samples = [
         {'source_file': source, 'start_time': start, 'end_time': end,
          'class_names': sorted(labels)}
