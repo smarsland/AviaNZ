@@ -137,6 +137,57 @@ class DataLoader:
         }
         
         return data
+
+    def load_data_with_validation(self, validation_folder):
+        """Load explicit training and validation datasets without resplitting."""
+        from model_testing.src.data.data_pipeline import get_doc_recording_group
+
+        def recording_groups(folder):
+            with open(os.path.join(folder, 'labels.json')) as handle:
+                manifest = json.load(handle)
+            groups = set()
+            filenames = set()
+            for entry in manifest['files']:
+                name = entry['filename']
+                if os.path.basename(name) != name or name in filenames:
+                    raise ValueError(f"Invalid or duplicate sample filename in {folder}: {name}")
+                filenames.add(name)
+                if not set(entry['class_names']).issubset(manifest['categories']):
+                    raise ValueError(f"Sample labels missing from categories in {folder}: {name}")
+                source = entry.get('source_file')
+                if not source or not os.path.isabs(source):
+                    raise ValueError(f"Absolute source_file required for explicit validation: {folder}")
+                path = os.path.realpath(source)
+                if any(name in path for name in (
+                    'DOC_001_Tier1', 'DOC_002_DuncanBayParinga', 'DOC_003_XenoCanto'
+                )):
+                    group = get_doc_recording_group(path)
+                else:
+                    group = path
+                groups.add(group)
+                sample = os.path.join(folder, 'data', name)
+                if not os.path.isfile(sample):
+                    raise FileNotFoundError(f"Missing spectrogram: {sample}")
+            return manifest, groups
+
+        train_manifest, train_groups = recording_groups(self.folder)
+        val_manifest, val_groups = recording_groups(validation_folder)
+        overlap = train_groups & val_groups
+        if overlap:
+            raise ValueError(f"Training and validation recording groups overlap: {sorted(overlap)[:5]}")
+        if not train_manifest.get('spectrogram_config') or not val_manifest.get('spectrogram_config'):
+            raise ValueError("Training and validation spectrogram configurations are required")
+        if train_manifest['spectrogram_config'] != val_manifest['spectrogram_config']:
+            raise ValueError("Training and validation spectrogram configurations differ")
+        if train_manifest['categories'] != val_manifest['categories']:
+            raise ValueError("Training and validation categories must match in the same order")
+        train = self.load_data(use_multilabel=True, validation_share=0.0)
+        validation = DataLoader(validation_folder).load_data(use_multilabel=True, validation_share=0.0)
+        train['test_filenames'] = validation['train_filenames']
+        train['test_labels'] = validation['train_labels']
+        train['test_noise_filenames'] = []
+        print(f"Using explicit validation: {len(train['test_filenames'])} files from {validation_folder}")
+        return train
     
     def _load_noise_data(self):
         """Load noise data if available."""
@@ -1555,4 +1606,3 @@ def extract_signal_regions(spec_linear, log_offset=1e-7, eps=1e-6, thresh_percen
     labeled_regions = np.where(keep_component[labels_array], labels_array, 0)
     
     return spec_normalized, labeled_regions
-

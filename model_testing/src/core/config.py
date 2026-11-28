@@ -4,6 +4,7 @@ Centralizes commonly used parameters to avoid magic numbers.
 """
 
 DEFAULT_SAMPLE_RATE = 32000
+FIELD_RECORDINGS_DIR = "/media/smb-vuwstocoissrin1.vuw.ac.nz-ECS_acoustic_01/freangi/FinalTestData"
 
 # if 32000 we have kaytoo-matched window: N_FFT=2048 @ 32kHz = 64ms -> freq resolution 15.6 Hz/bin
 # (was 25ms / 40 Hz/bin; 10ms hop retained for time resolution)

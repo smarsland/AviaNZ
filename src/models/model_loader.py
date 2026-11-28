@@ -80,18 +80,36 @@ def loadModel(nn_name, dirnn):
                 model_type = config.get('model_type', 'CNN')
                 
                 if model_type == 'AST':
-                    from src.models import architectures
                     import torch.nn as nn
                     num_classes = config.get('num_classes', 2)
-                    input_size = config.get('input_size', None)
-                    multilabel = config.get('multilabel', False)
                     dropout = config.get('dropout', 0.1)
-                    model = architectures.AST(
-                        num_classes=num_classes,
-                        multilabel=multilabel,
-                        input_size=input_size,
-                        dropout=dropout
-                    )
+                    input_size = config.get('input_size', [
+                        config.get('freq_bins', 128), config.get('time_bins', 512)
+                    ])
+                    if any(key.startswith('pool.') for key in loaded):
+                        from model_testing.src.core.models import AST
+                        model = AST(
+                            num_classes=num_classes,
+                            input_size=input_size,
+                            dropout=dropout,
+                            use_reconstruction=config.get('use_reconstruction', False),
+                            use_adapters=any(key.startswith('adapters.') for key in loaded),
+                            adapter_dim=loaded['adapters.0.0.weight'].shape[0]
+                            if 'adapters.0.0.weight' in loaded else 64,
+                            per_chunk_norm=config.get('per_chunk_norm', False),
+                            num_chunks=config.get('num_chunks', 2),
+                            use_cnn_adapter=config.get('use_cnn_adapter', False),
+                            use_sed_head=config.get('use_sed_head', False),
+                            initialize_pretrained=False,
+                        )
+                    else:
+                        from src.models import architectures
+                        model = architectures.AST(
+                            num_classes=num_classes,
+                            multilabel=config.get('multilabel', False),
+                            input_size=input_size,
+                            dropout=dropout,
+                        )
                     
                     # Handle position embeddings size mismatch for AST models
                     # (trained model may have interpolated position embeddings)
@@ -106,11 +124,7 @@ def loadModel(nn_name, dirnn):
                             print(f"  Using saved (interpolated) position embeddings from trained model")
                             # Replace the position embeddings parameter with the saved one
                             model.ast.embeddings.position_embeddings = nn.Parameter(saved_pos_emb)
-                            # Remove from loaded dict to avoid error
-                            loaded.pop(pos_emb_key)
-                    
-                    # Load remaining state dict
-                    missing_keys, unexpected_keys = model.load_state_dict(loaded, strict=False)
+                    model.load_state_dict(loaded, strict=True)
                     
                 elif model_type == 'CNN':
                     from src.models import architectures

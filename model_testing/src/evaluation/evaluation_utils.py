@@ -9,7 +9,128 @@ import os
 import json
 import csv
 import torch
+import math
+from bisect import bisect_right
+from collections import defaultdict
 from sklearn.metrics import confusion_matrix, classification_report, precision_recall_fscore_support, multilabel_confusion_matrix
+
+
+def normalize_label(label):
+    return "/".join(part.strip() for part in label.strip().lower().split("/"))
+
+
+def validate_predictions(entries, predictions):
+    expected = {entry["id"] for entry in entries}
+    if len(expected) != len(entries):
+        raise ValueError("Duplicate window IDs")
+    if set(predictions["scores"]) != expected:
+        raise ValueError("Prediction window IDs do not match the evaluation manifest")
+    supported = predictions["supported"]
+    if len(set(supported)) != len(supported):
+        raise ValueError("Duplicate supported species")
+    for window, scores in predictions["scores"].items():
+        if set(scores) != set(supported):
+            raise ValueError(f"Incomplete species scores for {window}")
+        if any(not math.isfinite(value) or not 0 <= value <= 1 for value in scores.values()):
+            raise ValueError(f"Invalid probability for {window}")
+
+
+def f1(tp, fp, fn):
+    return 2 * tp / (2 * tp + fp + fn) if 2 * tp + fp + fn else 0.0
+
+
+def tune_thresholds(entries, predictions, species):
+    validation = [entry for entry in entries if entry["partition"] == "validation"]
+    if not validation:
+        raise ValueError("No validation windows")
+    supported = set(predictions["supported"])
+    thresholds = {}
+    for label in species:
+        annotated = [entry for entry in validation if label in entry["annotated_species"]]
+        positives = sum(label in entry["labels"] for entry in annotated)
+        if label not in supported:
+            thresholds[label] = {"threshold": None, "status": "unmapped_or_unsupported",
+                                 "validation_positives": positives}
+        elif not positives:
+            thresholds[label] = {"threshold": 0.5, "status": "no_validation_positives",
+                                 "validation_positives": 0}
+        else:
+            ordered = sorted(
+                (predictions["scores"][entry["id"]][label], int(label in entry["labels"]))
+                for entry in annotated
+            )
+            values = [value for value, _ in ordered]
+            prefix = [0]
+            for _, truth in ordered:
+                prefix.append(prefix[-1] + truth)
+            best = None
+            for step in range(201):
+                threshold = step / 200
+                index = bisect_right(values, threshold)
+                tp = positives - prefix[index]
+                fp = len(ordered) - index - tp
+                fn = positives - tp
+                score = f1(tp, fp, fn)
+                if best is None or score > best[0]:
+                    best = (score, threshold)
+            thresholds[label] = {"threshold": best[1], "status": "validation_f1",
+                                 "validation_positives": positives}
+    return thresholds
+
+
+def score_comparison(entries, predictions):
+    validate_predictions(entries, predictions)
+    test = [entry for entry in entries if entry["partition"] == "test"]
+    if not test:
+        raise ValueError("No test windows")
+    species = sorted({label for entry in test for label in entry["labels"]})
+    if not species:
+        raise ValueError("No labelled test species")
+    thresholds = tune_thresholds(entries, predictions, species)
+    by_domain = defaultdict(list)
+    for entry in test:
+        by_domain[entry["domain"]].append(entry)
+
+    def summarize(windows):
+        counts = {
+            label: {"tp": 0, "fp": 0, "fn": 0, "tn": 0, "unannotated": 0}
+            for label in species
+        }
+        exact = 0
+        for entry in windows:
+            truth = set(entry["labels"])
+            predicted = set()
+            for label in species:
+                if label not in entry["annotated_species"]:
+                    counts[label]["unannotated"] += 1
+                    continue
+                threshold = thresholds[label]["threshold"]
+                if threshold is not None and predictions["scores"][entry["id"]][label] > threshold:
+                    predicted.add(label)
+                key = ("tp" if label in predicted else "fn") if label in truth else (
+                    "fp" if label in predicted else "tn")
+                counts[label][key] += 1
+            exact += truth == predicted
+        for label, count in counts.items():
+            count["support"] = count["tp"] + count["fn"]
+            count["precision"] = count["tp"] / (count["tp"] + count["fp"]) if count["tp"] + count["fp"] else 0.0
+            count["recall"] = count["tp"] / count["support"] if count["support"] else None
+            count["f1"] = f1(count["tp"], count["fp"], count["fn"])
+        totals = {key: sum(count[key] for count in counts.values()) for key in ("tp", "fp", "fn")}
+        present = [count["f1"] for count in counts.values() if count["support"]]
+        return {
+            "windows": len(windows), "exact_match": exact / len(windows),
+            "micro_f1": f1(totals["tp"], totals["fp"], totals["fn"]),
+            "macro_f1_present_species": sum(present) / len(present) if present else None,
+            "per_species": counts,
+        }
+
+    return {
+        "species": species,
+        "thresholds": thresholds,
+        "pooled": summarize(test),
+        "domains": {domain: summarize(windows) for domain, windows in sorted(by_domain.items())},
+    }
 
 
 class EvaluationManager:
@@ -27,6 +148,16 @@ class EvaluationManager:
         self.outputs_folder = outputs_folder
         self.class_names = class_names
         self.is_multilabel = is_multilabel
+        self.probability_function = None
+        self.thresholds = None
+
+    def set_scoring(self, probability_function, thresholds):
+        if len(thresholds) != len(self.class_names):
+            raise ValueError("Thresholds must match the model classes")
+        if any(not math.isfinite(value) or not 0 <= value <= 1 for value in thresholds):
+            raise ValueError("Thresholds must be finite probabilities")
+        self.probability_function = probability_function
+        self.thresholds = np.asarray(thresholds)
     
     def evaluate_model(self, model, test_loader, name, device='cpu'):
         """
@@ -55,7 +186,9 @@ class EvaluationManager:
                     outputs = outputs[0]
                 
                 # Convert logits to probabilities
-                if self.is_multilabel:
+                if self.probability_function is not None:
+                    probs = self.probability_function(outputs).cpu().numpy()
+                elif self.is_multilabel:
                     probs = torch.sigmoid(outputs).cpu().numpy()
                 else:
                     probs = torch.softmax(outputs, dim=1).cpu().numpy()
@@ -73,7 +206,10 @@ class EvaluationManager:
     
     def _evaluate_multilabel(self, y_true, y_pred_probs, name):
         """Evaluate multi-label classification model."""
-        y_pred = (y_pred_probs > 0.5).astype(int)
+        if self.thresholds is None:
+            y_pred = (y_pred_probs > 0.5).astype(int)
+        else:
+            y_pred = (y_pred_probs >= self.thresholds).astype(int)
         
         # Calculate per-class metrics
         precision, recall, f1, support = precision_recall_fscore_support(y_true, y_pred, average=None, zero_division=0)

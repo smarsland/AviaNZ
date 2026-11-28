@@ -21,6 +21,7 @@ class TrainingConfig:
     seed: Optional[int] = None
     resume_checkpoint: Optional[str] = None
     max_samples_per_class: Optional[int] = None  # Subsample training data per class (scaling experiments)
+    validation_folder: Optional[str] = None
 
 
 @dataclass
@@ -133,6 +134,7 @@ class TrainerConfig:
                 seed=getattr(args, 'seed', None),
                 resume_checkpoint=getattr(args, 'resume_checkpoint', None),
                 max_samples_per_class=getattr(args, 'max_samples_per_class', None),
+                validation_folder=getattr(args, 'validation_folder', None),
             ),
             model=ModelConfig(
                 model_type=getattr(args, 'model_type', 'ast'),

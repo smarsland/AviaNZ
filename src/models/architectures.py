@@ -22,7 +22,6 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-#from transformers import ASTModel
 
 # AST normalization constants from AudioSet training
 # These are used to normalize log-mel spectrograms for AST models
@@ -42,6 +41,7 @@ class AST(nn.Module):
         self.multilabel = multilabel
         
         # Load pretrained AST model from AudioSet
+        from transformers import ASTModel
         self.ast = ASTModel.from_pretrained("MIT/ast-finetuned-audioset-10-10-0.4593")
         
         # Replace classifier head with dropout for regularization

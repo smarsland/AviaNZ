@@ -108,6 +108,39 @@ def label_to_codes(label):
     return codes
 
 
+def score_windows(entries, species):
+    scientific = {
+        name: SPECIES_MAPPING[code].strip().lower()
+        for name, code in SCIENTIFIC_TO_CODE.items()
+    }
+    supported = sorted(species & set(scientific.values()))
+    analyzer = Analyzer()
+    scores = {}
+    for entry in entries:
+        recording = Recording(analyzer, entry["audio"], lat=None, lon=None, min_conf=0.0)
+        recording.analyze()
+        values = dict.fromkeys(supported, 0.0)
+        for detection in recording.detections:
+            label = scientific.get(detection["scientific_name"])
+            if label in values:
+                values[label] = max(values[label], float(detection["confidence"]))
+        scores[entry["id"]] = values
+    return supported, scores
+
+
+def score_windows_cli():
+    parser = argparse.ArgumentParser(description="Score shared audio windows with BirdNET")
+    parser.add_argument("manifest")
+    parser.add_argument("output")
+    args = parser.parse_args(sys.argv[2:])
+    with open(args.manifest) as handle:
+        entries = json.load(handle)["windows"]
+    species = {label for entry in entries for label in entry["labels"]}
+    supported, scores = score_windows(entries, species)
+    with open(args.output, "x") as handle:
+        json.dump({"model": "birdnet", "supported": supported, "scores": scores}, handle)
+
+
 class BirdNETEvaluator:
     def __init__(self, output_folder, min_confidence=0.1, latitude=-41.2865, longitude=174.7762):
         self.output_folder = Path(output_folder)
@@ -136,7 +169,6 @@ class BirdNETEvaluator:
 
     
     def predict_file(self, wav_path):
-        from birdnetlib.exceptions import AudioFormatError
         recording = Recording(
             self.analyzer,
             str(wav_path),
@@ -145,11 +177,7 @@ class BirdNETEvaluator:
             min_conf=self.min_confidence
         )
 
-        try:
-            recording.analyze()
-        except (AudioFormatError, Exception) as e:
-            print(f"  WARNING: skipping {Path(wav_path).name} — {e}")
-            return []
+        recording.analyze()
 
         detections = []
         for detection in recording.detections:
@@ -206,10 +234,16 @@ class BirdNETEvaluator:
 
         # Build test-set species codes dynamically from labels.json
         test_codes = set()
+        unsupported_labels = set()
         for item in files:
             for label in item.get('class_names', []):
-                test_codes.update(label_to_codes(label))
+                codes = label_to_codes(label)
+                if not codes:
+                    unsupported_labels.add(label)
+                test_codes.update(codes)
         test_codes = sorted(test_codes)
+        if unsupported_labels:
+            print(f"  WARNING: BirdNET evaluator cannot map these labels: {sorted(unsupported_labels)}")
 
         # Only score over codes that BirdNET can actually predict
         valid_codes = {code for code in test_codes
@@ -248,7 +282,7 @@ class BirdNETEvaluator:
             wav_file = audio_path / wav_filename
 
             if not wav_file.exists():
-                continue
+                raise FileNotFoundError(f"Missing test audio: {wav_file}")
 
             # Ground truth: set of valid codes from this sample's class_names
             gt_codes = set()
@@ -295,8 +329,7 @@ class BirdNETEvaluator:
             })
 
             # Raw score record: npy filename + per-class max confidence (0 if not detected).
-            # Store ALL detected labels (NZ target + non-target) so that plot_results.py
-            # standard mode can penalise BirdNET for spurious non-NZ predictions.
+            # Store all detected labels, including non-target species.
             # Use the full ground truth from labels.json (not just the 9 BirdNET-known
             # classes) so downstream evaluation accounts for all GT-positive classes.
             gt_full_labels = [_norm_label_for_csv(lbl)
@@ -724,18 +757,23 @@ Examples:
                        help='Latitude for BirdNET (default: -41.2865, Wellington NZ)')
     parser.add_argument('--longitude', type=float, default=174.7762,
                        help='Longitude for BirdNET (default: 174.7762, Wellington NZ)')
+    parser.add_argument('--no-location', action='store_true',
+                       help='Disable geographic filtering')
     
     args = parser.parse_args()
     
     evaluator = BirdNETEvaluator(
         output_folder=args.output,
         min_confidence=args.min_confidence,
-        latitude=args.latitude,
-        longitude=args.longitude
+        latitude=None if args.no_location else args.latitude,
+        longitude=None if args.no_location else args.longitude
     )
     
     evaluator.run(test_folders=args.test_folders)
 
 
 if __name__ == '__main__':
-    main()
+    if len(sys.argv) > 1 and sys.argv[1] == "score-windows":
+        score_windows_cli()
+    else:
+        main()

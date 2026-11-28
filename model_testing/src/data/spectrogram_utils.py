@@ -17,11 +17,43 @@ from PIL import Image
 from model_testing.src.core import config
 from . import spectrogram
 import torch
-try:
-    import torchaudio
-    import torchaudio.compliance.kaldi
-except ImportError:
-    torchaudio = None
+
+
+def make_spec_processor(sg_type=None, window_type=None, sg_scale=None):
+    if sg_type == 'Bandpass':
+        return CQTProcessor(
+            n_bins=config.DEFAULT_FREQ_BINS,
+            hop_length=int(config.DEFAULT_HOP_SECONDS * config.DEFAULT_SAMPLE_RATE),
+            fs=config.DEFAULT_SAMPLE_RATE,
+        )
+    spec_params = config.SPECTROGRAM_PARAMS.copy()
+    if sg_type is not None:
+        spec_params['sgType'] = sg_type
+    if window_type is not None:
+        spec_params['windowType'] = window_type
+    if sg_scale is not None:
+        spec_params['sgScale'] = sg_scale
+    return SpectrogramProcessor(
+        window_seconds=config.DEFAULT_WINDOW_SECONDS,
+        hop_seconds=config.DEFAULT_HOP_SECONDS,
+        freq_bins=config.DEFAULT_FREQ_BINS,
+        fs=config.DEFAULT_SAMPLE_RATE,
+        spec_params=spec_params,
+    )
+
+
+def trim_spectrogram_to_length(sg, target_time_bins):
+    if sg.shape[1] < target_time_bins:
+        return None
+    energy = sg.sum(axis=0)
+    best_energy = -1
+    best_start = 0
+    for start in range(sg.shape[1] - target_time_bins + 1):
+        window_energy = energy[start:start + target_time_bins].sum()
+        if window_energy > best_energy:
+            best_energy = window_energy
+            best_start = start
+    return sg[:, best_start:best_start + target_time_bins]
 
 
 def smart_overwrite_folder(folder_path, preserve_noise=True):
@@ -224,8 +256,8 @@ class AudioSetFbankProcessor:
         return self._process(sound_file, start_time=float(start_time), end_time=float(end_time))
 
     def _process(self, sound_file, start_time, end_time):
-        if torchaudio is None:
-            raise ImportError("AudioSet fbank processing requires torchaudio")
+        import torchaudio
+        import torchaudio.compliance.kaldi
         file_info = sf.info(sound_file)
         duration = file_info.frames / file_info.samplerate
 

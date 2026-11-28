@@ -25,7 +25,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 from model_testing.src.data.dataset_builder import NoiseDataProcessor
-from model_testing.src.experiments.build_matched_datasets import make_spec_processor
+from model_testing.src.data.spectrogram_utils import make_spec_processor
 
 
 def split_into_chunks(input_file, chunk_seconds, chunk_folder):

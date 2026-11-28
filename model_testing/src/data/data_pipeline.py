@@ -17,6 +17,34 @@ import warnings
 import soundfile as sf
 import subprocess
 import tempfile
+import re
+
+GT_TO_MODEL = {
+    'blackbird': ['blackbird'],
+    'Chaffinch': ['chaffinch'],
+    'song thrush': ['song thrush'],
+    'Bellbird/Tui': ['tui/bellbird'],
+    'grey warbler': ['grey warbler'],
+    'Silvereye': ['silvereye'],
+    'Goldfinch': ['goldfinch'],
+    'Fantail (spp)': ['fantail'],
+    'Morepork': ['morepork'],
+    'Cuckoo (Shining)': ['shining cuckoo'],
+    'Kiwi (spp)': ['north island brown kiwi', 'southern brown kiwi',
+                   'great spotted kiwi', 'little spotted kiwi', 'okarito brown kiwi'],
+    'Wētā': ['tree weta'],
+    'Kaka (spp)': ['kaka'],
+    "Don't Know": [],
+}
+
+
+def get_doc_recording_group(source_file):
+    basename = os.path.splitext(os.path.basename(source_file))[0]
+    if 'DOC_001_Tier1' in source_file:
+        return basename.split('_')[0]
+    if 'DOC_002_DuncanBayParinga' in source_file or 'DOC_003_XenoCanto' in source_file:
+        return re.sub(r'_\d+$', '', basename)
+    return basename
 
 
 class Segment:

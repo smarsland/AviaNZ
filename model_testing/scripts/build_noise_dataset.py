@@ -43,7 +43,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from model_testing.src.core import config
 from model_testing.src.data.dataset_builder import AviaNZDataProcessor, NoiseDataProcessor
-from model_testing.src.experiments.build_matched_datasets import make_spec_processor
+from model_testing.src.data.spectrogram_utils import make_spec_processor
 
 
 def build_environmental_noise(freefield_dir, output_folder, num_samples, sg_type, window_type,

@@ -61,6 +61,8 @@ Examples:
                        help="Early stopping patience in epochs (default: 0 = disabled, try 15)")
     parser.add_argument('--seed', type=int, default=None,
                        help="Random seed for reproducibility")
+    parser.add_argument('--validation-folder', type=str,
+                       help="Explicit recording-disjoint validation dataset")
     
     # Data augmentation
     parser.add_argument('--mixup', type=float, default=config.DEFAULT_MIXUP_ALPHA,

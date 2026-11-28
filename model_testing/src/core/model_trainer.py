@@ -361,7 +361,12 @@ class Trainer:
         # up in the training set rather than N*0.8 (the post-split training slice).
         data_loader = DataLoader(self.data_folder, noise_folder=self.noise_folder)
         max_per_class = cfg.training.max_samples_per_class
-        if max_per_class is not None:
+        if cfg.training.validation_folder:
+            if max_per_class is not None:
+                raise ValueError("--validation-folder cannot be combined with --max-samples-per-class")
+            self.data = data_loader.load_data_with_validation(cfg.training.validation_folder)
+            self.num_classes = self.data['nclasses']
+        elif max_per_class is not None:
             full = data_loader.load_data(use_multilabel=True, validation_share=0.0)
             self.num_classes = full['nclasses']
             # Subsample on the full dataset before splitting
@@ -1266,6 +1271,21 @@ class Trainer:
         eval_out = self.output_folder
         os.makedirs(eval_out, exist_ok=True)
         evaluator = EvaluationManager(eval_out, self.data['class_names'], is_multilabel=True)
+        threshold_file = Path(eval_out) / 'thresholds_combined.csv'
+        if threshold_file.exists():
+            import csv
+            with open(threshold_file, newline='') as handle:
+                rows = list(csv.DictReader(handle))
+            thresholds = {row['class']: float(row['threshold']) for row in rows}
+            if len(thresholds) != len(rows):
+                raise ValueError(f"Duplicate classes in {threshold_file}")
+            missing = set(self.data['class_names']) - set(thresholds)
+            if missing:
+                raise ValueError(f"Missing thresholds for model classes: {sorted(missing)}")
+            evaluator.set_scoring(self._get_probs, [thresholds[name] for name in self.data['class_names']])
+            print(f"Using k-bird normalization and validation thresholds from {threshold_file}")
+        else:
+            print("WARNING: No validation thresholds found; standard metrics use sigmoid and 0.5.")
 
         print(f"\n{'='*60}")
         print(f"Evaluating on: {self.test_folder}")
@@ -1407,6 +1427,8 @@ class Trainer:
         model_config['multilabel'] = True
         model_config['class_names'] = self.data['class_names']
         model_config['use_reconstruction'] = self.use_reconstruction
+        if self.model_type == 'ast':
+            model_config['per_chunk_norm'] = self.per_chunk_norm
         model_config['use_cnn_adapter'] = self.use_cnn_adapter
         model_config['use_gated_head'] = self.use_gated_head
         
@@ -1562,4 +1584,3 @@ class Trainer:
                 )
 
         print(f"Saved {len(all_filenames)} predictions to {csv_path}")
-

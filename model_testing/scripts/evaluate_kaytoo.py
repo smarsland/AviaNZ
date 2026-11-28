@@ -5,9 +5,8 @@ Expects each test folder to contain:
   labels.json   - with class_names field per sample
   audio/        - .wav files named file_XXXXXXXX.wav
 
-Run build_matched_datasets.py with --with-audio first to generate audio files.
-The split_matched_datasets.py script will carry the audio/ folder through to
-the train/test splits automatically.
+This legacy standalone mode requires pre-existing audio files. For the domain
+workflow, use score_field_test.py compare to rebuild common evaluation windows.
 
 For longer clips, Kaytoo chunks the audio into fixed-length windows (typically
 ~5 seconds each, determined by the model config). Multiple chunk predictions
@@ -105,7 +104,7 @@ def collect_audio_files(test_folder):
     if not audio_dir.exists():
         raise FileNotFoundError(
             f"No audio/ subfolder in {test_folder}. "
-            "Run build_matched_datasets.py with --with-audio first."
+            "Use score_field_test.py compare for domain datasets."
         )
     return sorted(audio_dir.glob('*.wav'))
 
@@ -115,6 +114,60 @@ def aggregate_to_file(pred_df):
     species_cols = [c for c in pred_df.columns if c not in ('row_id', 'File_Path')]
     per_file = pred_df.groupby('File_Path')[species_cols].max().reset_index()
     return per_file, species_cols
+
+
+def score_windows(entries, species, kaytoo_root, mapping):
+    sys.path.insert(0, str(Path(kaytoo_root).resolve()))
+    from bird_naming_utils import BirdNamer
+    from kaytoo_infer import DefaultConfig, ModelParameters, Models, inference
+
+    namer = BirdNamer(pd.read_csv(find_bird_map(kaytoo_root)))
+    options = {
+        "project_root": str(kaytoo_root), "experiment": None, "cpu_only": False,
+        "num_cores": 4, "naming_scheme": "eBird",
+    }
+    models = Models(config=DefaultConfig(bird_namer=namer, options=options),
+                    model_parameters=ModelParameters(options=options))
+    paths = [Path(entry["audio"]) for entry in entries]
+    frame, columns = aggregate_to_file(inference(paths, models, model_idx=0, cores=4))
+    label_mapping = build_label_to_ebird(mapping)
+    codes_for_label = {
+        label: sorted(label_to_codes(label, label_mapping) & set(columns))
+        for label in species
+    }
+    supported = sorted(label for label, codes in codes_for_label.items() if codes)
+    rows = {}
+    for _, row in frame.iterrows():
+        path = str(Path(row["File_Path"]).resolve())
+        if path in rows:
+            raise ValueError(f"Duplicate Kaytoo prediction: {path}")
+        rows[path] = row
+    scores = {}
+    for entry in entries:
+        path = str(Path(entry["audio"]).resolve())
+        if path not in rows:
+            raise ValueError(f"Missing Kaytoo prediction: {path}")
+        row = rows[path]
+        scores[entry["id"]] = {
+            label: max(float(row[code]) for code in codes_for_label[label])
+            for label in supported
+        }
+    return supported, scores
+
+
+def score_windows_cli():
+    parser = argparse.ArgumentParser(description="Score shared audio windows with Kaytoo")
+    parser.add_argument("manifest")
+    parser.add_argument("output")
+    parser.add_argument("--kaytoo-root", required=True)
+    parser.add_argument("--mapping", required=True)
+    args = parser.parse_args(sys.argv[2:])
+    with open(args.manifest) as handle:
+        entries = json.load(handle)["windows"]
+    species = {label for entry in entries for label in entry["labels"]}
+    supported, scores = score_windows(entries, species, args.kaytoo_root, args.mapping)
+    with open(args.output, "x") as handle:
+        json.dump({"model": "kaytoo", "supported": supported, "scores": scores}, handle)
 
 
 def evaluate_folder(test_folder, dataset_name, models, label_to_ebird, threshold=0.5, cores=4):
@@ -133,6 +186,9 @@ def evaluate_folder(test_folder, dataset_name, models, label_to_ebird, threshold
         item['filename'].replace('.npy', '.wav'): item
         for item in labels_data.get('files', [])
     }
+    missing_audio = set(name_to_meta) - {path.name for path in audio_files}
+    if missing_audio:
+        raise FileNotFoundError(f"Missing test audio in {test_folder}: {sorted(missing_audio)[:10]}")
 
     # Build the ordered list of eBird codes present in this test set.
     # We only score over these classes — same constraint as our trained models.
@@ -162,6 +218,10 @@ def evaluate_folder(test_folder, dataset_name, models, label_to_ebird, threshold
 
     pred_df = kaytoo_inference(audio_files, models, model_idx=0, cores=cores)
     per_file_df, species_cols = aggregate_to_file(pred_df)
+    predicted_files = {Path(path).name for path in per_file_df['File_Path']}
+    missing_predictions = set(name_to_meta) - predicted_files
+    if missing_predictions:
+        raise ValueError(f"Kaytoo returned no predictions for: {sorted(missing_predictions)[:10]}")
 
     valid_cols = [c for c in test_ebird_codes_ordered if c in species_cols]
 
@@ -399,8 +459,7 @@ def main():
 
     all_results = []
     for folder in args.test_folders:
-        # Use parent folder name (e.g. "avianz_split") to match the convention
-        # used by run_cross_dataset_experiments.py: test1_name = test1_path.parent.name
+        # Use the parent folder name for the report.
         p = Path(folder).resolve()
         name = p.parent.name
         print(f"\n{'='*60}")
@@ -481,4 +540,7 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    if len(sys.argv) > 1 and sys.argv[1] == "score-windows":
+        score_windows_cli()
+    else:
+        main()

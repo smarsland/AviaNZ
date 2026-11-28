@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """
-Compute per-class thresholds optimised on the *combined* AviaNZ + DOC test sets.
+Compute per-class thresholds from validation predictions.
 
-For each class that appears in either test set, we find the threshold that
-maximises F1 over all samples from both datasets together.  Classes absent
-from both sets get threshold = 1.0 (never fire).
+For each class with validation positives, find the threshold that maximises
+F1. Classes without validation positives retain a threshold of 0.5.
 
 Usage:
     python3 scripts/compute_combined_thresholds.py \
@@ -44,10 +43,10 @@ def compute_combined_thresholds(model_dir: Path, prediction_csvs=None, fixed_thr
             prediction_csvs = [val_file]
             print(f"Using validation predictions (all classes): {val_file.name}")
         else:
-            prediction_csvs = sorted(model_dir.glob("predictions_*.csv"))
-            print(f"No predictions_val.csv found — using test split CSVs ({len(prediction_csvs)} files).")
-            print(f"  Note: only the 9 matched test species will be tuned; the rest")
-            print(f"  default to 0.5.  Re-run training/eval to generate predictions_val.csv.")
+            raise FileNotFoundError(
+                f"Validation predictions not found: {val_file}. "
+                "Provide validation predictions explicitly with --prediction-csv."
+            )
     if not prediction_csvs:
         raise FileNotFoundError(f"No predictions_*.csv found in {model_dir}")
 
@@ -170,7 +169,7 @@ def main():
                         default="model_testing/regnet_combined_bgsubtract_seed0",
                         help="Directory containing predictions_*.csv and model config")
     parser.add_argument("--prediction-csv", dest="prediction_csvs", action="append", default=[],
-                        help="Optional CSV file(s) to use for threshold tuning. Defaults to predictions_val.csv in the model dir, or all predictions_*.csv files if no validation file exists.")
+                        help="Validation CSV file(s) for threshold tuning. Defaults to predictions_val.csv in the model dir.")
     parser.add_argument("--apply-to", type=str, default=None,
                         help="Optional prediction CSV to threshold using the computed thresholds")
     parser.add_argument("--apply-out", type=str, default=None,

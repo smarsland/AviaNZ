@@ -7,21 +7,25 @@ import argparse
 import random
 import time
 import hashlib
+import math
 import numpy as np
 import subprocess
 import tempfile
 import shutil
 import zipfile
+from collections import Counter
+from pathlib import Path
 from model_testing.src.core import config
 from . import wavio
-from .spectrogram_utils import SpectrogramProcessor, AudioSetFbankProcessor, smart_overwrite_folder
+from .spectrogram_utils import (
+    SpectrogramProcessor, AudioSetFbankProcessor, smart_overwrite_folder,
+    make_spec_processor, trim_spectrogram_to_length,
+)
 from .data_pipeline import Segment
 import soundfile as sf
 
 # Local cache for find_wav_files() directory walks. Network-mounted (SMB) raw
-# audio drives make os.walk() take minutes per call, and the same folders get
-# rescanned repeatedly across build_matched_datasets.py / build_large_datasets.py
-# / build_noise_dataset.py in a single session - cache the results locally
+# audio drives make os.walk() take minutes per call. Cache the results locally
 # instead of walking the remote share every time. Override with env var, or
 # delete the cache dir to force a rescan.
 WAV_SCAN_CACHE_DIR = os.environ.get(
@@ -1227,6 +1231,181 @@ def load_data(source_type, input_folder, output_folder, window_seconds=None, hop
     print(f"{'='*50}")
     
     return file_count
+
+
+def normalize_domain_name(name):
+    return ' '.join(name.strip().lower().replace('-', ' ').replace('_', ' ').split())
+
+
+def load_domain_names(mapping_file):
+    codes = {}
+    names = {}
+    with open(mapping_file, newline='', encoding='utf-8') as handle:
+        for row in csv.DictReader(handle):
+            code = row['eBird'].strip()
+            common = row['CommonName'].strip()
+            if not code or not common:
+                continue
+            codes[normalize_domain_name(code)] = common
+            for key in ('CommonName', 'ExtraName', 'ListDOCBirds'):
+                if row[key].strip():
+                    names[row[key].strip()] = code
+    return codes, names
+
+
+def select_domain_samples(samples, maximum, seed):
+    if maximum < 1:
+        raise ValueError("Maximum samples per species must be positive")
+    ordered = sorted(samples, key=lambda entry: (
+        entry['source_file'], entry.get('start_time', 0), entry.get('end_time', 0)
+    ))
+    random.Random(seed).shuffle(ordered)
+    counts = Counter()
+    selected = []
+    for entry in ordered:
+        labels = set(entry['class_names'])
+        if all(counts[label] < maximum for label in labels):
+            selected.append(entry)
+            counts.update(labels)
+    return selected
+
+
+def build_domain_sources(doc_raw, avianz_raw, mapping_file, output, maximum, seed):
+    if maximum < 1:
+        raise ValueError("Maximum samples per species must be positive")
+    doc_raw = Path(doc_raw).resolve()
+    avianz_raw = [Path(path).resolve() for path in avianz_raw]
+    output = Path(output).resolve()
+    if output.exists():
+        raise FileExistsError(f"Output already exists: {output}")
+    if not doc_raw.is_dir():
+        raise NotADirectoryError(f"DOC source not found: {doc_raw}")
+    for path in avianz_raw:
+        if not path.is_dir():
+            raise NotADirectoryError(f"AviaNZ source not found: {path}")
+    if not avianz_raw:
+        raise ValueError("At least one AviaNZ source is required")
+    codes, names = load_domain_names(mapping_file)
+    if not codes:
+        raise ValueError("Species mapping contains no named eBird codes")
+    remap = {'new zealand kaka': 'kaka', 'tui': 'tui/bellbird',
+             'bellbird': 'tui/bellbird'}
+
+    def label_for_code(code):
+        common = codes.get(normalize_domain_name(code))
+        if common is None:
+            return None
+        label = normalize_domain_name(common)
+        return remap.get(label, label)
+
+    doc_files = {}
+    unmapped = set()
+    extensions = {'.wav', '.mp3', '.flac', '.ogg', '.aiff', '.m4a'}
+    for root, dirs, files in os.walk(doc_raw):
+        dirs.sort()
+        folder = Path(root)
+        if folder.parent.name != 'train_audio':
+            continue
+        label = label_for_code(folder.name)
+        if label is None:
+            unmapped.add(folder.name)
+            continue
+        for filename in sorted(files):
+            path = folder / filename
+            if path.suffix.lower() in extensions:
+                source = str(path.resolve())
+                if source in doc_files and doc_files[source] != label:
+                    raise ValueError(f"DOC recording has conflicting species: {source}")
+                doc_files[source] = label
+    doc_samples = [
+        {'source_file': source, 'class_names': [label]}
+        for source, label in doc_files.items()
+    ]
+
+    processor = AviaNZDataProcessor(name_mapping=names)
+    wav_files = sorted({
+        str(Path(path).resolve())
+        for source in avianz_raw for path in processor.find_wav_files(str(source), use_cache=False)
+    })
+    segments = {}
+    missing_annotations = 0
+    skipped = {'Empty Sample', 'Tree Weta', 'Spy Bird', "Don't Know", None, '',
+               'Noise', 'Background Noise'}
+    for wav_file in wav_files:
+        annotation = Path(wav_file + '.data')
+        if not annotation.is_file():
+            missing_annotations += 1
+            continue
+        with open(annotation, encoding='utf-8') as handle:
+            annotation_data = json.load(handle)
+        if not isinstance(annotation_data, list) or not annotation_data:
+            raise ValueError(f"Invalid annotation file: {annotation}")
+        duration = sf.info(wav_file).duration
+        for raw_segment in annotation_data[1:]:
+            segment = Segment.from_list(raw_segment)
+            if (not math.isfinite(segment.start_time) or not math.isfinite(segment.end_time)
+                    or segment.end_time <= segment.start_time or segment.end_time > duration):
+                raise ValueError(f"Invalid segment times in {annotation}: {raw_segment}")
+            labels = set()
+            for item in segment.labels:
+                species = item['species']
+                if item['certainty'] < 50 or species in skipped:
+                    continue
+                label = label_for_code(processor.normalize_to_ebird(species))
+                if label is None:
+                    unmapped.add(species)
+                else:
+                    labels.add(label)
+            if labels:
+                key = (wav_file, segment.start_time, segment.end_time)
+                segments.setdefault(key, set()).update(labels)
+    if missing_annotations:
+        print(f"Skipped {missing_annotations} AviaNZ WAV files without annotations")
+    avianz_samples = [
+        {'source_file': source, 'start_time': start, 'end_time': end,
+         'class_names': sorted(labels)}
+        for (source, start, end), labels in segments.items()
+    ]
+    if unmapped:
+        print(f"Unmapped species omitted: {sorted(unmapped)}")
+    selected = {}
+    for domain, candidates in (('doc', doc_samples), ('avianz', avianz_samples)):
+        samples = select_domain_samples(candidates, maximum, seed)
+        if not samples:
+            raise ValueError(f"No mapped {domain} samples found")
+        selected[domain] = samples
+    overlap = set(doc_files) & {entry['source_file'] for entry in avianz_samples}
+    if overlap:
+        raise ValueError(f"DOC and AviaNZ source recordings overlap: {sorted(overlap)}")
+    spec = make_spec_processor()
+    output.mkdir(parents=True)
+    for domain, samples in selected.items():
+        folder = output / domain
+        data = folder / 'data'
+        data.mkdir(parents=True)
+        for index, entry in enumerate(samples):
+            if domain == 'doc':
+                sg = spec.process_audio_file(entry['source_file'])
+            else:
+                sg = spec.process_audio_segment(
+                    entry['source_file'], entry['start_time'], entry['end_time']
+                )
+            if sg is None:
+                raise RuntimeError(f"Spectrogram failed: {entry['source_file']}")
+            if sg.shape[1] > config.DEFAULT_TIME_BINS:
+                sg = trim_spectrogram_to_length(sg, config.DEFAULT_TIME_BINS)
+            name = f"file_{index:08d}"
+            spec.save_spectrogram(sg, str(data), name)
+            entry['filename'] = name + '.npy'
+        counts = Counter(label for entry in samples for label in entry['class_names'])
+        with open(folder / 'labels.json', 'x') as handle:
+            json.dump({
+                'dataset': domain, 'files': samples, 'categories': sorted(counts),
+                'num_classes': len(counts), 'species_counts': dict(sorted(counts.items())),
+                'spectrogram_config': spec.get_metadata(),
+                'max_per_species': maximum, 'seed': seed,
+            }, handle, indent=2)
+        print(f"Prepared {len(samples)} {domain} samples across {len(counts)} species")
 
 
 if __name__ == "__main__":

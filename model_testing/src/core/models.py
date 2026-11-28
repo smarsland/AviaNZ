@@ -5,8 +5,9 @@ import timm
 from model_testing.src.core import config
 
 try:
-    from transformers import ASTModel
+    from transformers import ASTConfig, ASTModel
 except ImportError:  # pragma: no cover - optional dependency
+    ASTConfig = None
     ASTModel = None
 
 
@@ -262,7 +263,7 @@ class AST(nn.Module):
     
     def __init__(self, num_classes, input_size=None, dropout=0.1, use_reconstruction=False,
                  use_adapters=False, adapter_dim=64, per_chunk_norm=False, num_chunks=2,
-                 use_cnn_adapter=False, use_sed_head=False):
+                 use_cnn_adapter=False, use_sed_head=False, initialize_pretrained=True):
         super().__init__()
         self.num_classes = num_classes
         self.use_reconstruction = use_reconstruction
@@ -274,7 +275,10 @@ class AST(nn.Module):
 
         if ASTModel is None:
             raise ImportError("transformers is required to use the AST model")
-        self.ast = ASTModel.from_pretrained("MIT/ast-finetuned-audioset-10-10-0.4593")
+        if initialize_pretrained:
+            self.ast = ASTModel.from_pretrained("MIT/ast-finetuned-audioset-10-10-0.4593")
+        else:
+            self.ast = ASTModel(ASTConfig())
 
         if use_adapters:
             self.adapters = nn.ModuleList([
