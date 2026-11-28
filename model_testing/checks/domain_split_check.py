@@ -271,6 +271,38 @@ class DomainSplitTests(unittest.TestCase):
             manifest = json.loads((root / "out/avianz/labels.json").read_text())
             self.assertEqual(len(manifest["files"]), 1)
 
+    def test_raw_builder_skips_unrecognized_audio_but_surfaces_system_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            doc = root / "doc/train_audio/comcha"
+            avianz = root / "avianz"
+            doc.mkdir(parents=True)
+            avianz.mkdir()
+            audio = np.ones(64000, dtype=np.float32) * 0.1
+            sf.write(doc / "bird.wav", audio, 32000)
+            sf.write(avianz / "valid.wav", audio, 32000)
+            (avianz / "invalid.wav").write_bytes(b"not audio")
+            for name in ("valid", "invalid"):
+                (avianz / f"{name}.wav.data").write_text(json.dumps([
+                    {}, [0, 1, 0, 0, ["Chaffinch"]],
+                ]))
+            mapping = root / "mapping.csv"
+            mapping.write_text("CommonName,ExtraName,ListDOCBirds,eBird\nChaffinch,,,comcha\n")
+            warnings = io.StringIO()
+            with contextlib.redirect_stderr(warnings):
+                build_domain_sources(root / "doc", [avianz], mapping, root / "out", 5, 0, [])
+            self.assertIn(str(avianz / "invalid.wav"), warnings.getvalue())
+            self.assertIn("Skipped 1 AviaNZ files with unrecognized audio format",
+                          warnings.getvalue())
+            manifest = json.loads((root / "out/avianz/labels.json").read_text())
+            self.assertEqual([entry["source_file"] for entry in manifest["files"]],
+                             [str((avianz / "valid.wav").resolve())])
+            with patch("model_testing.src.data.dataset_builder.sf.info",
+                       side_effect=sf.LibsndfileError(2)):
+                with self.assertRaises(sf.LibsndfileError):
+                    build_domain_sources(root / "doc", [avianz], mapping, root / "failed", 5, 0, [])
+            self.assertFalse((root / "failed").exists())
+
     def test_default_field_directory(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

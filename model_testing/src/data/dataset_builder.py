@@ -1340,6 +1340,7 @@ def build_domain_sources(doc_raw, avianz_raw, mapping_file, output, maximum, see
     segments = {}
     missing_annotations = 0
     invalid_segments = 0
+    unrecognized_audio = 0
     skipped = {'Empty Sample', 'Tree Weta', 'Spy Bird', "Don't Know", None, '',
                'Noise', 'Background Noise'}
     for wav_file in wav_files:
@@ -1350,7 +1351,15 @@ def build_domain_sources(doc_raw, avianz_raw, mapping_file, output, maximum, see
         annotation_segments = processor.load_annotation_file(str(annotation))
         if not annotation_segments:
             continue
-        duration = sf.info(wav_file).duration
+        try:
+            duration = sf.info(wav_file).duration
+        except sf.LibsndfileError as error:
+            if error.code != 1:
+                raise
+            print(f"Warning: skipping unrecognized audio: {wav_file}: {error}",
+                  file=sys.stderr)
+            unrecognized_audio += 1
+            continue
         for segment in annotation_segments:
             if (not math.isfinite(segment.start_time) or not math.isfinite(segment.end_time)
                     or segment.end_time <= segment.start_time or segment.end_time > duration):
@@ -1376,6 +1385,9 @@ def build_domain_sources(doc_raw, avianz_raw, mapping_file, output, maximum, see
         print(f"Skipped {missing_annotations} AviaNZ WAV files without annotations")
     if invalid_segments:
         print(f"Skipped {invalid_segments} AviaNZ segments with invalid times",
+              file=sys.stderr)
+    if unrecognized_audio:
+        print(f"Skipped {unrecognized_audio} AviaNZ files with unrecognized audio format",
               file=sys.stderr)
     avianz_samples = [
         {'source_file': source, 'start_time': start, 'end_time': end,
