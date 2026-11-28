@@ -334,6 +334,32 @@ def build_prepared(root, name, entries, categories):
     return folder
 
 class DomainTrainingSetsTests(unittest.TestCase):
+    def test_downloader_finds_user_local_kaggle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            executable = root / ".local/bin/kaggle"
+            executable.parent.mkdir(parents=True)
+            archive = root / "source.zip"
+            with zipfile.ZipFile(archive, "w") as data:
+                data.writestr("train.csv", "primary_label,secondary_labels,filename\n")
+                data.writestr("train_audio/other/other.wav", "audio")
+            executable.write_text(
+                f"#!{sys.executable}\n"
+                "import os, shutil, sys\n"
+                "shutil.copyfile(os.environ['ARCHIVE'], "
+                "os.path.join(sys.argv[-1], sys.argv[sys.argv.index('-c') + 1] + '.zip'))\n"
+            )
+            executable.chmod(0o755)
+            environment = dict(os.environ, HOME=str(root), PATH="/usr/bin:/bin",
+                               ARCHIVE=str(archive))
+            destination = root / "birdclef"
+            subprocess.run([
+                "bash", str(ROOT / "model_testing/scripts/download_birdclef.sh"),
+                "birdclef-2025", str(destination),
+            ], check=True, capture_output=True, text=True, env=environment)
+            self.assertTrue((destination / ".downloaded-birdclef-2025").is_file())
+            self.assertTrue((destination / "train_audio/other/other.wav").is_file())
+
     def test_runner_downloads_and_runs_full_workflow(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

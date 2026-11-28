@@ -35,10 +35,18 @@ if [[ -f "$marker" && -f "$destination/train.csv" && -d "$destination/train_audi
   exit 0
 fi
 
-command -v kaggle >/dev/null || { echo "ERROR: kaggle CLI not found" >&2; exit 1; }
+if command -v kaggle >/dev/null; then
+  kaggle_cli="$(command -v kaggle)"
+elif [[ -x "${HOME}/.local/bin/kaggle" ]]; then
+  kaggle_cli="${HOME}/.local/bin/kaggle"
+else
+  echo "ERROR: kaggle CLI not found on PATH or in $HOME/.local/bin." >&2
+  echo "Install the kaggle CLI or add its executable directory to PATH." >&2
+  exit 1
+fi
 command -v unzip >/dev/null || { echo "ERROR: unzip not found" >&2; exit 1; }
 
-kaggle competitions download -c "$competition" -p "$destination"
+"$kaggle_cli" competitions download -c "$competition" -p "$destination"
 if [[ ! -f "$archive" ]]; then
   echo "ERROR: expected competition archive not found: $archive" >&2
   exit 1
