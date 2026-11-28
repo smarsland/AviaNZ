@@ -1270,7 +1270,8 @@ def select_domain_samples(samples, maximum, seed):
     return selected
 
 
-def build_domain_sources(doc_raw, avianz_raw, mapping_file, output, maximum, seed):
+def build_domain_sources(doc_raw, avianz_raw, mapping_file, output, maximum, seed,
+                         exclude_dirs):
     if maximum < 1:
         raise ValueError("Maximum samples per species must be positive")
     doc_raw = Path(doc_raw).resolve()
@@ -1285,6 +1286,12 @@ def build_domain_sources(doc_raw, avianz_raw, mapping_file, output, maximum, see
             raise NotADirectoryError(f"AviaNZ source not found: {path}")
     if not avianz_raw:
         raise ValueError("At least one AviaNZ source is required")
+    excluded = [doc_raw]
+    for path in exclude_dirs:
+        path = Path(path).resolve()
+        if not path.is_dir():
+            raise NotADirectoryError(f"Excluded source not found: {path}")
+        excluded.append(path)
     codes, names = load_domain_names(mapping_file)
     if not codes:
         raise ValueError("Species mapping contains no named eBird codes")
@@ -1323,10 +1330,15 @@ def build_domain_sources(doc_raw, avianz_raw, mapping_file, output, maximum, see
     ]
 
     processor = AviaNZDataProcessor(name_mapping=names)
-    wav_files = sorted({
-        str(Path(path).resolve())
+    scanned = {
+        Path(path).resolve()
         for source in avianz_raw for path in processor.find_wav_files(str(source), use_cache=False)
-    })
+    }
+    wav_files = sorted(
+        str(path) for path in scanned
+        if not any(path.is_relative_to(folder) for folder in excluded)
+    )
+    print(f"Excluded {len(scanned) - len(wav_files)} AviaNZ WAVs under DOC or excluded directories")
     segments = {}
     missing_annotations = 0
     skipped = {'Empty Sample', 'Tree Weta', 'Spy Bird', "Don't Know", None, '',

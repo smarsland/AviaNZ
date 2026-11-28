@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -145,8 +146,30 @@ class DomainSplitTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             with self.assertRaisesRegex(ValueError, "must be positive"):
-                build_domain_sources(root, [root], root / "missing", root / "out", 0, 0)
+                build_domain_sources(root, [root], root / "missing", root / "out", 0, 0, [])
             self.assertFalse((root / "out").exists())
+
+    def test_raw_builder_excludes_field_and_doc_under_avianz_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            drive = root / "drive"
+            doc = drive / "doc/train_audio/comcha"
+            field = drive / "field"
+            avianz = drive / "avianz"
+            for folder in (doc, field, avianz):
+                folder.mkdir(parents=True)
+                wav = folder / "bird.wav"
+                sf.write(wav, np.ones(64000, dtype=np.float32) * 0.1, 32000)
+                (folder / "bird.wav.data").write_text(json.dumps([
+                    {}, [0, 1, 0, 0, [{"species": "Chaffinch", "certainty": 100}]],
+                ]))
+            mapping = root / "mapping.csv"
+            mapping.write_text("CommonName,ExtraName,ListDOCBirds,eBird\nChaffinch,,,comcha\n")
+            output = root / "output"
+            build_domain_sources(drive / "doc", [drive], mapping, output, 5, 0, [field])
+            labels = json.loads((output / "avianz/labels.json").read_text())
+            self.assertEqual([entry["source_file"] for entry in labels["files"]],
+                             [str((avianz / "bird.wav").resolve())])
 
     def test_raw_builder_remaps_and_merges_duplicate_segments(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -170,7 +193,7 @@ class DomainSplitTests(unittest.TestCase):
                 [1, 2, 0, 0, [{"species": "Bellbird", "certainty": 100}]],
             ]))
             output = root / "output"
-            build_domain_sources(root / "doc", [avianz], mapping, output, 2, 0)
+            build_domain_sources(root / "doc", [avianz], mapping, output, 2, 0, [])
             doc_labels = json.loads((output / "doc/labels.json").read_text())
             avianz_labels = json.loads((output / "avianz/labels.json").read_text())
             self.assertEqual(doc_labels["categories"], ["tui/bellbird"])
@@ -179,7 +202,7 @@ class DomainSplitTests(unittest.TestCase):
             self.assertEqual(first["class_names"], ["kaka", "tui/bellbird"])
             annotation.write_text(json.dumps([{}, [1, 3, 0, 0, ["Tui"]]]))
             with self.assertRaisesRegex(ValueError, "Invalid segment times"):
-                build_domain_sources(root / "doc", [avianz], mapping, root / "bad", 1, 0)
+                build_domain_sources(root / "doc", [avianz], mapping, root / "bad", 1, 0, [])
             self.assertFalse((root / "bad").exists())
 
     def test_default_field_directory(self):
@@ -311,6 +334,90 @@ def build_prepared(root, name, entries, categories):
     return folder
 
 class DomainTrainingSetsTests(unittest.TestCase):
+    def test_runner_downloads_and_runs_full_workflow(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("doc", "drive1", "drive2", "drive3", "field/HandAnnotations", "bin"):
+                (root / name).mkdir(parents=True)
+            weights = root / "weights.pth"
+            weights.touch()
+            archive = root / "source.zip"
+            with zipfile.ZipFile(archive, "w") as data:
+                data.writestr("train.csv", "primary_label,secondary_labels,filename\n")
+                data.writestr("train_audio/other/other.wav", "audio")
+            kaggle = root / "bin/kaggle"
+            kaggle.write_text(
+                "#!/usr/bin/env python3\n"
+                "import os, shutil, sys\n"
+                "with open(os.environ['CALL_LOG'], 'a') as f: f.write('kaggle\\n')\n"
+                "shutil.copyfile(os.environ['ARCHIVE'], "
+                "os.path.join(sys.argv[-1], sys.argv[sys.argv.index('-c') + 1] + '.zip'))\n"
+            )
+            kaggle.chmod(0o755)
+            fake_python = root / "fake-python"
+            fake_python.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, sys\n"
+                "from pathlib import Path\n"
+                "args = sys.argv[1:]\n"
+                "with open(os.environ['CALL_LOG'], 'a') as f: f.write(json.dumps(args) + '\\n')\n"
+                "def labels(folder):\n"
+                "    folder.mkdir(parents=True, exist_ok=True)\n"
+                "    (folder / 'labels.json').write_text('{}')\n"
+                "if args[0].endswith('split_domain_datasets.py') and args[1] == 'build':\n"
+                "    out = Path(args[args.index('--output') + 1])\n"
+                "    labels(out / 'doc'); labels(out / 'avianz')\n"
+                "elif args[0].endswith('split_domain_datasets.py'):\n"
+                "    out = Path(args[args.index('--output') + 1])\n"
+                "    labels(out / 'doc/test'); labels(out / 'avianz/test')\n"
+                "    (out / 'field/test').mkdir(parents=True)\n"
+                "    (out / 'field/test/recordings.json').write_text('[]')\n"
+                "elif args[0].endswith('build_domain_training_sets.py') and args[1] == 'prepare':\n"
+                "    out = Path(args[args.index('--output') + 1])\n"
+                "    labels(out / 'field/test')\n"
+                "    for name in ('doc', 'doc_avianz', 'doc_avianz_birdclef', 'doc_avianz_birdclef_field'):\n"
+                "        for part in ('train', 'validation'): labels(out / 'training_sets' / name / part)\n"
+                "elif args[0] == 'train.py' and '--eval-only' not in args:\n"
+                "    out = Path(args[2]); out.mkdir(parents=True)\n"
+                "    (out / 'predictions_val.csv').write_text('validation')\n"
+                "elif args[0].endswith('compute_combined_thresholds.py'):\n"
+                "    (Path(args[1]) / 'thresholds_combined.csv').write_text('threshold')\n"
+                "elif args[0].endswith('score_field_test.py'):\n"
+                "    Path(args[args.index('--output') + 1]).write_text('{}')\n"
+            )
+            fake_python.chmod(0o755)
+            log = root / "calls"
+            environment = dict(
+                os.environ, PYTHON=str(fake_python), CALL_LOG=str(log), ARCHIVE=str(archive),
+                PATH=str(root / "bin") + os.pathsep + os.environ["PATH"],
+                AVIA_NZ_BASE=str(root / "base"), DOC_RAW_DIR=str(root / "doc"),
+                AVIANZ_DRIVE1=str(root / "drive1"), AVIANZ_DRIVE2=str(root / "drive2"),
+                AVIANZ_DRIVE3=str(root / "drive3"), FIELD_DIR=str(root / "field"),
+                BIRDCLEF_PRETRAINED_PATH=str(weights), MAX_PER_SPECIES="7", SEED="4",
+            )
+            subprocess.run(["bash", str(DOMAIN_RUNNER)], check=True,
+                           capture_output=True, text=True, env=environment)
+            lines = log.read_text().splitlines()
+            self.assertEqual(lines[0], "kaggle")
+            calls = [json.loads(line) for line in lines[1:]]
+            build, split, prepare = calls[:3]
+            self.assertEqual(build[1], "build")
+            self.assertEqual(build[build.index("--exclude-dir") + 1], str(root / "field"))
+            self.assertEqual(build[build.index("--max-per-species") + 1], "7")
+            self.assertEqual(build[build.index("--seed") + 1], "4")
+            self.assertEqual(split[split.index("--field") + 1], str(root / "field"))
+            self.assertEqual(prepare[1], "prepare")
+            self.assertEqual(prepare[prepare.index("--birdclef-root") + 1],
+                             str(root / "base/birdclef-2025"))
+            self.assertTrue((root / "base/birdclef-2025/.downloaded-birdclef-2025").is_file())
+            self.assertEqual(sum(call[0] == "train.py" and "--eval-only" not in call
+                                 for call in calls), 4)
+            second = subprocess.run(["bash", str(DOMAIN_RUNNER)], capture_output=True,
+                                    text=True, env=environment)
+            self.assertNotEqual(second.returncode, 0)
+            self.assertIn("domain run already exists", second.stderr)
+            self.assertEqual(lines, log.read_text().splitlines())
+
     def test_prepare_command_builds_complete_datasets(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

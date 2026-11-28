@@ -176,10 +176,12 @@ def build_main():
     parser.add_argument("--output", required=True)
     parser.add_argument("--max-per-species", required=True, type=int)
     parser.add_argument("--seed", required=True, type=int)
+    parser.add_argument("--exclude-dir", action="append",
+                        help="Exclude recordings under this directory from the AviaNZ scan")
     args = parser.parse_args(sys.argv[2:])
     from model_testing.src.data.dataset_builder import build_domain_sources
     build_domain_sources(args.doc_raw, args.avianz_raw, args.mapping, args.output,
-                         args.max_per_species, args.seed)
+                         args.max_per_species, args.seed, args.exclude_dir or [])
 
 
 def main():
