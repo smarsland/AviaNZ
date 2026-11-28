@@ -169,7 +169,12 @@ def write_field_splits(folder, splits, output):
 
 
 def build_main():
-    parser = argparse.ArgumentParser(description="Prepare DOC and AviaNZ audio for domain splitting")
+    parser = argparse.ArgumentParser(
+        description="Prepare DOC and AviaNZ audio for domain splitting",
+        epilog="Malformed annotations and out-of-bounds segments are skipped with warnings. "
+               "AviaNZ WAV scans are cached for 24 hours; set AVIANZ_WAV_SCAN_CACHE_HOURS=0 "
+               "to rescan.",
+    )
     parser.add_argument("--doc-raw", required=True)
     parser.add_argument("--avianz-raw", action="append", required=True)
     parser.add_argument("--mapping", required=True)

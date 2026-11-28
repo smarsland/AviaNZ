@@ -229,15 +229,12 @@ class AviaNZDataProcessor(BaseDataProcessor):
         try:
             with open(data_file, 'r') as f:
                 data = json.load(f)
-        except json.JSONDecodeError as e:
-            print(f"Warning: Failed to parse JSON in {data_file}: {e}")
-            return []
-        except Exception as e:
-            print(f"Warning: Failed to read {data_file}: {e}")
+        except (json.JSONDecodeError, UnicodeDecodeError) as e:
+            print(f"Warning: Failed to parse annotation in {data_file}: {e}", file=sys.stderr)
             return []
         
         if not isinstance(data, list) or len(data) < 1:
-            print(f"Warning: Invalid annotation file format: {data_file}")
+            print(f"Warning: Invalid annotation file format: {data_file}", file=sys.stderr)
             return []
         
         segments = []
@@ -245,8 +242,9 @@ class AviaNZDataProcessor(BaseDataProcessor):
             try:
                 segment = Segment.from_list(seg_data)
                 segments.append(segment)
-            except Exception as e:
-                print(f"Warning: Failed to parse segment in {data_file}: {e}")
+            except (ValueError, TypeError, OverflowError) as e:
+                print(f"Warning: Failed to parse segment in {data_file}: {e}: {seg_data}",
+                      file=sys.stderr)
                 continue
         
         return segments
@@ -1341,7 +1339,7 @@ def build_domain_sources(doc_raw, avianz_raw, mapping_file, output, maximum, see
     print(f"Excluded {len(scanned) - len(wav_files)} AviaNZ WAVs under DOC or excluded directories")
     segments = {}
     missing_annotations = 0
-    invalid_annotations = 0
+    invalid_segments = 0
     skipped = {'Empty Sample', 'Tree Weta', 'Spy Bird', "Don't Know", None, '',
                'Noise', 'Background Noise'}
     for wav_file in wav_files:
@@ -1349,20 +1347,18 @@ def build_domain_sources(doc_raw, avianz_raw, mapping_file, output, maximum, see
         if not annotation.is_file():
             missing_annotations += 1
             continue
-        with open(annotation, encoding='utf-8') as handle:
-            annotation_data = json.load(handle)
-        if not isinstance(annotation_data, list) or not annotation_data:
-            print(f"Warning: skipping invalid annotation file: {annotation}", file=sys.stderr)
-            invalid_annotations += 1
-            continue
-        if len(annotation_data) == 1:
+        annotation_segments = processor.load_annotation_file(str(annotation))
+        if not annotation_segments:
             continue
         duration = sf.info(wav_file).duration
-        for raw_segment in annotation_data[1:]:
-            segment = Segment.from_list(raw_segment)
+        for segment in annotation_segments:
             if (not math.isfinite(segment.start_time) or not math.isfinite(segment.end_time)
                     or segment.end_time <= segment.start_time or segment.end_time > duration):
-                raise ValueError(f"Invalid segment times in {annotation}: {raw_segment}")
+                print(f"Warning: skipping invalid segment times in {annotation}: "
+                      f"{segment.start_time}-{segment.end_time}; recording duration {duration}",
+                      file=sys.stderr)
+                invalid_segments += 1
+                continue
             labels = set()
             for item in segment.labels:
                 species = item['species']
@@ -1378,8 +1374,8 @@ def build_domain_sources(doc_raw, avianz_raw, mapping_file, output, maximum, see
                 segments.setdefault(key, set()).update(labels)
     if missing_annotations:
         print(f"Skipped {missing_annotations} AviaNZ WAV files without annotations")
-    if invalid_annotations:
-        print(f"Skipped {invalid_annotations} AviaNZ files with invalid annotation format",
+    if invalid_segments:
+        print(f"Skipped {invalid_segments} AviaNZ segments with invalid times",
               file=sys.stderr)
     avianz_samples = [
         {'source_file': source, 'start_time': start, 'end_time': end,

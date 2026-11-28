@@ -197,7 +197,7 @@ class DomainSplitTests(unittest.TestCase):
                 build_domain_sources(root / "doc", [avianz], mapping, output, 5, 0, [])
             self.assertIn(str(avianz / "empty.wav.data"), warnings.getvalue())
             self.assertIn(str(avianz / "object.wav.data"), warnings.getvalue())
-            self.assertIn("Skipped 2 AviaNZ files", warnings.getvalue())
+            self.assertEqual(warnings.getvalue().count("Invalid annotation file format"), 2)
             labels = json.loads((output / "avianz/labels.json").read_text())
             self.assertEqual([entry["source_file"] for entry in labels["files"]],
                              [str((avianz / "valid.wav").resolve())])
@@ -231,10 +231,45 @@ class DomainSplitTests(unittest.TestCase):
             self.assertEqual(avianz_labels["species_counts"], {"kaka": 1, "tui/bellbird": 2})
             first = next(entry for entry in avianz_labels["files"] if entry["start_time"] == 0)
             self.assertEqual(first["class_names"], ["kaka", "tui/bellbird"])
-            annotation.write_text(json.dumps([{}, [1, 3, 0, 0, ["Tui"]]]))
-            with self.assertRaisesRegex(ValueError, "Invalid segment times"):
+            annotation.write_text(json.dumps([
+                {}, [1, 3, 0, 0, ["Tui"]], [0, 1, 0, 0, ["Tui"]],
+                [1, 1, 0, 0, ["Tui"]], [3, 2, 0, 0, ["Tui"]],
+            ]))
+            warnings = io.StringIO()
+            with contextlib.redirect_stderr(warnings):
                 build_domain_sources(root / "doc", [avianz], mapping, root / "bad", 1, 0, [])
-            self.assertFalse((root / "bad").exists())
+            self.assertIn(str(annotation), warnings.getvalue())
+            self.assertIn("recording duration 2.0", warnings.getvalue())
+            self.assertIn("Skipped 3 AviaNZ segments with invalid times", warnings.getvalue())
+            manifest = json.loads((root / "bad/avianz/labels.json").read_text())
+            self.assertEqual([(entry["start_time"], entry["end_time"])
+                              for entry in manifest["files"]], [(0.0, 1.0)])
+
+    def test_raw_builder_reports_malformed_annotations_and_keeps_valid_segments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            doc = root / "doc/train_audio/comcha"
+            avianz = root / "avianz"
+            doc.mkdir(parents=True)
+            avianz.mkdir()
+            audio = np.ones(64000, dtype=np.float32) * 0.1
+            sf.write(doc / "bird.wav", audio, 32000)
+            sf.write(avianz / "valid.wav", audio, 32000)
+            sf.write(avianz / "corrupt.wav", audio, 32000)
+            (avianz / "corrupt.wav.data").write_text("{invalid json")
+            (avianz / "valid.wav.data").write_text(json.dumps([
+                {}, [0, 1, 0, 0, ["Chaffinch"]], ["bad", 1, 0, 0, ["Chaffinch"]],
+                [0, 1, 0], [-1, 1, 0, 0, ["Chaffinch"]],
+            ]))
+            mapping = root / "mapping.csv"
+            mapping.write_text("CommonName,ExtraName,ListDOCBirds,eBird\nChaffinch,,,comcha\n")
+            warnings = io.StringIO()
+            with contextlib.redirect_stderr(warnings):
+                build_domain_sources(root / "doc", [avianz], mapping, root / "out", 5, 0, [])
+            self.assertIn(str(avianz / "corrupt.wav.data"), warnings.getvalue())
+            self.assertEqual(warnings.getvalue().count("Failed to parse segment"), 3)
+            manifest = json.loads((root / "out/avianz/labels.json").read_text())
+            self.assertEqual(len(manifest["files"]), 1)
 
     def test_default_field_directory(self):
         with tempfile.TemporaryDirectory() as tmp:
