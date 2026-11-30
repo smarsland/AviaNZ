@@ -5,6 +5,7 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "$script_dir/.." && pwd)"
 python="${PYTHON:-python3}"
 seed="${SEED:-0}"
+train_only=false
 
 if [[ $# -eq 0 || ( $# -eq 1 && "$1" == "--resume-preparation" ) ]]; then
   resume_preparation=false
@@ -84,6 +85,23 @@ if [[ $# -eq 0 || ( $# -eq 1 && "$1" == "--resume-preparation" ) ]]; then
   splits="$run/splits"
   field_windows="$prepared/field/test"
   output="$run/results"
+elif [[ $# -eq 1 && "$1" == "--train-only" ]]; then
+  base="${AVIA_NZ_BASE:-/local/scratch/freangi}"
+  run="${DOMAIN_RUN_DIR:-$base/domain_run}"
+  pretrained="${BIRDCLEF_PRETRAINED_PATH:-$script_dir/BirdClefModels/model_fold0.pth}"
+  if [[ -n "${DOMAIN_PREPARED_DIR:-}" ]]; then
+    prepared="$DOMAIN_PREPARED_DIR"
+  elif [[ -d "$run/prepared_retry" ]]; then
+    prepared="$run/prepared_retry"
+  else
+    prepared="$run/prepared"
+  fi
+  training_sets="$prepared/training_sets"
+  splits="$run/splits"
+  field_windows="$prepared/field/test"
+  output="$run/results"
+  train_only=true
+  echo "Training only. Prepared: $prepared; results: $output (finished models are skipped)"
 elif [[ $# -eq 5 ]]; then
   training_sets="$1"
   splits="$2"
@@ -91,7 +109,7 @@ elif [[ $# -eq 5 ]]; then
   pretrained="$4"
   output="$5"
 else
-  echo "Usage: bash train_domain_regnets.sh [--resume-preparation | TRAINING_SETS SPLITS FIELD_TEST_WINDOWS PRETRAINED_WEIGHTS OUTPUT]" >&2
+  echo "Usage: bash train_domain_regnets.sh [--resume-preparation | --train-only | TRAINING_SETS SPLITS FIELD_TEST_WINDOWS PRETRAINED_WEIGHTS OUTPUT]" >&2
   exit 2
 fi
 
@@ -101,7 +119,7 @@ field_windows="$(realpath -e "$field_windows")"
 pretrained="$(realpath -e "$pretrained")"
 output="$(realpath -m "$output")"
 
-if [[ -e "$output" ]]; then
+if [[ "$train_only" == false && -e "$output" ]]; then
   echo "ERROR: output already exists: $output" >&2
   exit 1
 fi
@@ -138,6 +156,10 @@ for combo in doc doc_avianz doc_avianz_birdclef doc_avianz_birdclef_field; do
   train="$training_sets/$combo/train"
   validation="$training_sets/$combo/validation"
   model="$output/$combo"
+  if [[ -s "$model/field_event_results.json" ]]; then
+    echo "Skipping finished model: $combo"
+    continue
+  fi
   common=(
     --validation-folder "$validation"
     --model-type regnet --pretrained "$pretrained" --spec-transform Log

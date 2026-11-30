@@ -570,6 +570,17 @@ class DomainTrainingSetsTests(unittest.TestCase):
             self.assertEqual((resume / "prepared/keep").read_text(), "original")
             self.assertTrue((resume / "prepared_retry/field/test/labels.json").is_file())
             self.assertTrue((resume / "results").is_dir())
+            finished = resume / "results/doc"
+            finished.mkdir(exist_ok=True)
+            (finished / "field_event_results.json").write_text("{}")
+            before = len(log.read_text().splitlines())
+            subprocess.run(["bash", str(DOMAIN_RUNNER), "--train-only"],
+                           check=True, capture_output=True, text=True, env=environment)
+            only = [json.loads(line) for line in log.read_text().splitlines()[before:]]
+            self.assertFalse(any(call[1] in ("build", "prepare") for call in only))
+            trained = [call for call in only if call[0] == "train.py" and "--eval-only" not in call]
+            self.assertEqual(len(trained), 3)
+            self.assertFalse(any(call[2].endswith("results/doc") for call in trained))
 
     def test_prepare_command_builds_complete_datasets(self):
         with tempfile.TemporaryDirectory() as tmp:
