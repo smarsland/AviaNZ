@@ -18,7 +18,7 @@
 #    You should have received a copy of the GNU General Public License
 #    along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-# Handles loading of wav, flac files into AudioData objects.
+# Handles loading of audio files into AudioData objects.
 
 import os
 import tempfile
@@ -51,6 +51,15 @@ class AudioLoader:
             return self.load_wav(filepath, duration, offset, silent)
         elif ext == '.flac':
             return self.load_flac(filepath, duration, offset, silent)
+        elif ext == '.ogg':
+            info = sf.info(filepath)
+            start = int(offset * info.samplerate)
+            frames = -1 if duration is None else int(duration * info.samplerate)
+            data, sample_rate = sf.read(filepath, start=start, frames=frames, dtype='float32')
+            if data.ndim > 1:
+                data = np.max(data, axis=1)
+            return audio_data.AudioData(data=data, sample_rate=sample_rate,
+                                        sample_format='float32', sample_size=32, channels=1)
         else:
             raise ValueError(f"Unsupported file extension: {ext}")
     
@@ -60,7 +69,7 @@ class AudioLoader:
         
         if ext == '.wav':
             return wavio.readFmt(filepath)
-        elif ext == '.flac':
+        elif ext in ('.flac', '.ogg'):
             info = sf.info(filepath)
             return (info.samplerate, info.frames/info.samplerate, info.channels, 16)
         else:

@@ -6,7 +6,11 @@ repo_root="$(cd "$script_dir/.." && pwd)"
 python="${PYTHON:-python3}"
 seed="${SEED:-0}"
 
-if [[ $# -eq 0 ]]; then
+if [[ $# -eq 0 || ( $# -eq 1 && "$1" == "--resume-preparation" ) ]]; then
+  resume_preparation=false
+  if [[ $# -eq 1 ]]; then
+    resume_preparation=true
+  fi
   server="/media/smb-vuwstocoissrin1.vuw.ac.nz-ECS_acoustic"
   base="${AVIA_NZ_BASE:-/local/scratch/freangi}"
   doc="${DOC_RAW_DIR:-${server}_02/NZBirds}"
@@ -21,45 +25,64 @@ if [[ $# -eq 0 ]]; then
   maximum="${MAX_PER_SPECIES:-500}"
   mapping="$script_dir/data/DOC_bird_naming_map.csv"
 
-  for directory in "$doc" "$drive1" "$drive2" "$drive3" "$field"; do
-    [[ -d "$directory" ]] || { echo "ERROR: input directory not found: $directory" >&2; exit 1; }
-  done
-  [[ -d "$field/HandAnnotations" ]] || {
-    echo "ERROR: field HandAnnotations directory not found: $field/HandAnnotations" >&2
-    exit 1
-  }
   [[ -f "$pretrained" ]] || { echo "ERROR: pretrained weights not found: $pretrained" >&2; exit 1; }
-  [[ ! -e "$run" ]] || { echo "ERROR: domain run already exists: $run" >&2; exit 1; }
-  doc="$(realpath -e "$doc")"
-  drive1="$(realpath -e "$drive1")"
-  drive2="$(realpath -e "$drive2")"
-  drive3="$(realpath -e "$drive3")"
-  field="$(realpath -e "$field")"
+  if [[ "$resume_preparation" == false ]]; then
+    for directory in "$doc" "$drive1" "$drive2" "$drive3" "$field"; do
+      [[ -d "$directory" ]] || { echo "ERROR: input directory not found: $directory" >&2; exit 1; }
+    done
+    [[ -d "$field/HandAnnotations" ]] || {
+      echo "ERROR: field HandAnnotations directory not found: $field/HandAnnotations" >&2
+      exit 1
+    }
+    [[ ! -e "$run" ]] || { echo "ERROR: domain run already exists: $run" >&2; exit 1; }
+    doc="$(realpath -e "$doc")"
+    drive1="$(realpath -e "$drive1")"
+    drive2="$(realpath -e "$drive2")"
+    drive3="$(realpath -e "$drive3")"
+    field="$(realpath -e "$field")"
+    prepared="$run/prepared"
+  else
+    [[ -d "$run/splits" ]] || { echo "ERROR: split directory not found: $run/splits" >&2; exit 1; }
+    prepared="${DOMAIN_PREPARED_DIR:-$run/prepared_retry}"
+    [[ ! -e "$prepared" ]] || {
+      echo "ERROR: preparation output already exists: $prepared; set DOMAIN_PREPARED_DIR to a new path" >&2
+      exit 1
+    }
+    [[ ! -e "$run/results" ]] || { echo "ERROR: results already exist: $run/results" >&2; exit 1; }
+  fi
   pretrained="$(realpath -e "$pretrained")"
   birdclef="$(realpath -m "$birdclef")"
   run="$(realpath -m "$run")"
+  prepared="$(realpath -m "$prepared")"
 
-  echo "DOC: $doc"
-  echo "AviaNZ: $drive1, $drive2, $drive3"
-  echo "Field: $field"
+  if [[ "$resume_preparation" == false ]]; then
+    echo "DOC: $doc"
+    echo "AviaNZ: $drive1, $drive2, $drive3"
+    echo "Field: $field"
+  else
+    echo "Reusing splits: $run/splits"
+    echo "New preparation output: $prepared"
+  fi
   echo "BirdCLEF: $competition -> $birdclef"
   echo "Run: $run (max per species: $maximum, seed: $seed)"
   bash "$script_dir/scripts/download_birdclef.sh" "$competition" "$birdclef"
   cd "$script_dir"
   export PYTHONPATH="$repo_root${PYTHONPATH:+:$PYTHONPATH}"
-  "$python" scripts/split_domain_datasets.py build \
-    --doc-raw "$doc" --avianz-raw "$drive1" --avianz-raw "$drive2" \
-    --avianz-raw "$drive3" --exclude-dir "$field" --exclude-dir "$birdclef" --mapping "$mapping" \
-    --output "$run/sources" --max-per-species "$maximum" --seed "$seed"
-  "$python" scripts/split_domain_datasets.py \
-    --doc "$run/sources/doc" --avianz "$run/sources/avianz" --field "$field" \
-    --output "$run/splits" --test-fraction 0.2 --validation-fraction 0.2 --seed "$seed"
+  if [[ "$resume_preparation" == false ]]; then
+    "$python" scripts/split_domain_datasets.py build \
+      --doc-raw "$doc" --avianz-raw "$drive1" --avianz-raw "$drive2" \
+      --avianz-raw "$drive3" --exclude-dir "$field" --exclude-dir "$birdclef" --mapping "$mapping" \
+      --output "$run/sources" --max-per-species "$maximum" --seed "$seed"
+    "$python" scripts/split_domain_datasets.py \
+      --doc "$run/sources/doc" --avianz "$run/sources/avianz" --field "$field" \
+      --output "$run/splits" --test-fraction 0.2 --validation-fraction 0.2 --seed "$seed"
+  fi
   "$python" scripts/build_domain_training_sets.py prepare \
     --splits "$run/splits" --birdclef-root "$birdclef" --mapping "$mapping" \
-    --output "$run/prepared"
-  training_sets="$run/prepared/training_sets"
+    --output "$prepared"
+  training_sets="$prepared/training_sets"
   splits="$run/splits"
-  field_windows="$run/prepared/field/test"
+  field_windows="$prepared/field/test"
   output="$run/results"
 elif [[ $# -eq 5 ]]; then
   training_sets="$1"
@@ -68,7 +91,7 @@ elif [[ $# -eq 5 ]]; then
   pretrained="$4"
   output="$5"
 else
-  echo "Usage: bash train_domain_regnets.sh [TRAINING_SETS SPLITS FIELD_TEST_WINDOWS PRETRAINED_WEIGHTS OUTPUT]" >&2
+  echo "Usage: bash train_domain_regnets.sh [--resume-preparation | TRAINING_SETS SPLITS FIELD_TEST_WINDOWS PRETRAINED_WEIGHTS OUTPUT]" >&2
   exit 2
 fi
 

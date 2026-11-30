@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,7 @@ from model_testing.scripts.build_domain_training_sets import labels_for_window, 
 from model_testing.src.core.config import FIELD_RECORDINGS_DIR
 from model_testing.src.data.data_utils import DataLoader
 from model_testing.src.data.dataset_builder import build_domain_sources, select_domain_samples
+from model_testing.src.data.audio_loader import AudioLoader
 from model_testing.src.data.spectrogram_utils import make_spec_processor
 
 
@@ -64,6 +66,20 @@ def build_field(root):
 
 
 class DomainSplitTests(unittest.TestCase):
+    def test_ogg_audio_loading_and_segment_bounds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "stereo.ogg"
+            times = np.arange(64000) / 32000
+            samples = np.stack((0.2 * np.sin(2 * np.pi * 440 * times),
+                                0.1 * np.sin(2 * np.pi * 330 * times)), axis=1)
+            sf.write(path, samples, 32000)
+            loader = AudioLoader()
+            self.assertEqual(loader.get_file_info(str(path))[:3], (32000, 2.0, 2))
+            decoded, _ = sf.read(path, start=16000, frames=32000, dtype="float32")
+            segment = loader.load_audio(str(path), duration=1, offset=0.5)
+            np.testing.assert_array_equal(segment.data, np.max(decoded, axis=1))
+            self.assertEqual(segment.sample_rate, 32000)
+
     def test_domain_selection_caps_multilabel_samples(self):
         samples = [
             {"source_file": f"/{index}.wav", "class_names": labels}
@@ -541,6 +557,19 @@ class DomainTrainingSetsTests(unittest.TestCase):
             self.assertNotEqual(second.returncode, 0)
             self.assertIn("domain run already exists", second.stderr)
             self.assertEqual(lines, log.read_text().splitlines())
+            resume = root / "resume"
+            shutil.copytree(root / "base/domain_run/splits", resume / "splits")
+            (resume / "prepared").mkdir()
+            (resume / "prepared/keep").write_text("original")
+            environment["DOMAIN_RUN_DIR"] = str(resume)
+            subprocess.run(["bash", str(DOMAIN_RUNNER), "--resume-preparation"],
+                           check=True, capture_output=True, text=True, env=environment)
+            new_calls = [json.loads(line) for line in log.read_text().splitlines()[len(lines):]]
+            self.assertEqual(new_calls[0][1], "prepare")
+            self.assertFalse(any("split_domain_datasets.py" in call[0] for call in new_calls))
+            self.assertEqual((resume / "prepared/keep").read_text(), "original")
+            self.assertTrue((resume / "prepared_retry/field/test/labels.json").is_file())
+            self.assertTrue((resume / "results").is_dir())
 
     def test_prepare_command_builds_complete_datasets(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -570,10 +599,10 @@ class DomainTrainingSetsTests(unittest.TestCase):
                 ]))
             birdclef = root / "input"
             (birdclef / "train_audio/other").mkdir(parents=True)
-            sf.write(birdclef / "train_audio/other/other.wav",
-                     np.zeros(32000, dtype=np.float32), 32000)
+            sf.write(birdclef / "train_audio/other/other.ogg",
+                     np.sin(np.arange(32000) * 0.1).astype(np.float32) * 0.1, 32000)
             (birdclef / "train.csv").write_text(
-                "primary_label,secondary_labels,filename\nother,[],other/other.wav\n"
+                "primary_label,secondary_labels,filename\nother,[],other/other.ogg\n"
             )
             mapping = root / "mapping.csv"
             mapping.write_text("CommonName,ExtraName,ListDOCBirds,eBird\nChaffinch,,,comcha\n")
